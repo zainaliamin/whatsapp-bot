@@ -284,10 +284,21 @@ test("socket construction wires persistent retry lookup across reconnects", asyn
       return sock;
     }
   };
-  const manager = new ClientManager({ loadBaileys: async () => module, retryRepository: repository });
+  const manager = new ClientManager({
+    loadBaileys: async () => module,
+    retryRepository: repository,
+    authorizeSend: ({ userId, recipientNumber, knownMonth, save }) => {
+      assert.equal(userId, 1);
+      assert.equal(recipientNumber, "923001234567");
+      assert.equal(knownMonth, "2026-12-01");
+      return save();
+    }
+  });
   manager.createBaileysLogger = () => makeLogger();
   await manager._initClient(1, 10, process.cwd());
-  const sent = await manager.getClientByUserId(1).sendMessage(pn, { text: "Reconnect test" }, 41);
+  const sent = await manager.getClientByUserId(1).sendMessage(pn, { text: "Reconnect test" }, 41, {
+    recipientNumber: "923001234567", knownMonth: "2026-12-01"
+  });
   await manager._initClient(1, 10, process.cwd());
   assert.notEqual(sockets[0], sockets[1]);
   assert.deepEqual(await configurations[1].getMessage(sent.key), sent.message);

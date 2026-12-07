@@ -4,7 +4,7 @@ function createRetryableSender({ sock, store, baileys, logger }) {
 
   // This application sends text and images. Generate them with the same options
   // as Baileys sendMessage, but persist before its first relay (not after upsert).
-  return async (jid, content, messageLogId) => {
+  return async (jid, content, messageLogId, preparedRecipient) => {
     const message = await generateWAMessage(jid, content, {
       logger,
       userJid: sock.user.id,
@@ -20,7 +20,7 @@ function createRetryableSender({ sock, store, baileys, logger }) {
     });
 
     // A failed write prevents sending a message that we cannot later recover.
-    await store.saveMessage(message, messageLogId);
+    await store.saveMessage(message, messageLogId, preparedRecipient);
     await sock.relayMessage(jid, message.message, { messageId: message.key.id });
 
     // Preserve Baileys' own-message processing without delaying persistence.

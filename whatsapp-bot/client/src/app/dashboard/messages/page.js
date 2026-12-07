@@ -84,7 +84,7 @@ function apiSend(path, body, apiToken) {
 }
 
 // â”€â”€ Send Text Form â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-function SendTextForm({ apiToken, onSent }) {
+function SendTextForm({ apiToken, onSendFinished }) {
   const [form, setForm] = useState({ recipientNumber: "", messageText: "" });
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
@@ -101,10 +101,10 @@ function SendTextForm({ apiToken, onSent }) {
       if (!r.ok || !d.success) throw new Error(d.message || "Failed to send");
       setMsg({ text: "Message sent successfully!", ok: true });
       setForm({ recipientNumber: "", messageText: "" });
-      onSent();
     } catch (err) {
       setMsg({ text: err.message, ok: false });
     } finally {
+      onSendFinished();
       setCountdown(0);
       setSending(false);
     }
@@ -146,7 +146,7 @@ function SendTextForm({ apiToken, onSent }) {
 }
 
 // â”€â”€ Send Image Form â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-function SendImageForm({ apiToken, onSent }) {
+function SendImageForm({ apiToken, onSendFinished }) {
   const [form, setForm] = useState({ recipientNumber: "", imageUrl: "", caption: "" });
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
@@ -163,10 +163,10 @@ function SendImageForm({ apiToken, onSent }) {
       if (!r.ok || !d.success) throw new Error(d.message || "Failed to send");
       setMsg({ text: "Image sent successfully!", ok: true });
       setForm({ recipientNumber: "", imageUrl: "", caption: "" });
-      onSent();
     } catch (err) {
       setMsg({ text: err.message, ok: false });
     } finally {
+      onSendFinished();
       setCountdown(0);
       setSending(false);
     }
@@ -242,6 +242,7 @@ export default function MessagesPage() {
   const [clientStatus, setClientStatus] = useState(null);  // "READY" | other | null
   const [apiToken,     setApiToken]     = useState(null);
   const [statusLoading, setStatusLoading] = useState(true);
+  const [recipientQuota, setRecipientQuota] = useState(null);
 
   // Fetch client status + API token on mount
   useEffect(() => {
@@ -255,7 +256,6 @@ export default function MessagesPage() {
   }, []);
 
   const fetchMessages = useCallback(() => {
-    setLoading(true);
     apiFetch("/api/messages/my?limit=50")
       .then((r) => r.json())
       .then((d) => {
@@ -264,9 +264,18 @@ export default function MessagesPage() {
       })
       .catch(() => setError("Failed to load messages"))
       .finally(() => setLoading(false));
+    apiFetch("/api/users/recipient-quota")
+      .then((r) => r.json())
+      .then((d) => { if (d.success) setRecipientQuota(d.data); })
+      .catch(() => {});
   }, []);
 
   useEffect(() => { fetchMessages(); }, [fetchMessages]);
+
+  function refreshMessagesAfterSend() {
+    setLoading(true);
+    fetchMessages();
+  }
 
   const isReady = clientStatus === "READY";
 
@@ -274,6 +283,11 @@ export default function MessagesPage() {
     <div className="p-8">
       <h2 className="text-2xl font-semibold tracking-tight">Messages</h2>
       <p className="mt-1 text-sm text-(--muted)">Send messages and view your recent history.</p>
+      {recipientQuota?.limit != null && (
+        <p className="mt-2 text-sm text-(--muted)">
+          Monthly recipients: {recipientQuota.used.toLocaleString()} of {recipientQuota.limit.toLocaleString()} used · {recipientQuota.remaining.toLocaleString()} new slots left
+        </p>
+      )}
 
       {/* â”€â”€ Send Section â”€â”€ */}
       {statusLoading ? (
@@ -314,8 +328,8 @@ export default function MessagesPage() {
               <span className="inline-flex items-center gap-1.5"><ImageMessageIcon />Image Message</span>
             </button>
           </div>
-          {activeTab === "text"  && <SendTextForm  apiToken={apiToken} onSent={fetchMessages} />}
-          {activeTab === "image" && <SendImageForm apiToken={apiToken} onSent={fetchMessages} />}
+          {activeTab === "text"  && <SendTextForm  apiToken={apiToken} onSendFinished={refreshMessagesAfterSend} />}
+          {activeTab === "image" && <SendImageForm apiToken={apiToken} onSendFinished={refreshMessagesAfterSend} />}
         </div>
       )}
 

@@ -5,8 +5,20 @@ CREATE TABLE IF NOT EXISTS users (
   password VARCHAR(255) NOT NULL,
   role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
   message_expiry_date DATETIME NULL,
+  monthly_recipient_limit SMALLINT UNSIGNED NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS monthly_recipients (
+  user_id BIGINT NOT NULL,
+  month_start DATE NOT NULL,
+  recipient_number VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  slot_number SMALLINT UNSIGNED NOT NULL,
+  PRIMARY KEY (user_id, month_start, slot_number),
+  UNIQUE KEY uniq_monthly_recipient_number (user_id, month_start, recipient_number),
+  INDEX idx_monthly_recipients_month (month_start),
+  CONSTRAINT fk_monthly_recipients_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS clients (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

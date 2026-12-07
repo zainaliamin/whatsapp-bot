@@ -3,6 +3,7 @@ const messageRepository = require("../repositories/messageRepository");
 const numberCheckRepository = require("../repositories/numberCheckRepository");
 const { clientManager } = require("../baileys/clientManager");
 const { ApiError } = require("../utils/ApiError");
+const recipientQuota = require("./recipientQuotaService");
 const { CLIENT_STATUS, MESSAGE_STATUS, MESSAGE_TYPE } = require("../utils/constants");
 const { logger } = require("../config/logger");
 
@@ -34,10 +35,6 @@ async function waitForManagedClient(userId, attempts = 8, delayMs = 500) {
   return null;
 }
 
-function cleanRecipientNumber(number) {
-  return String(number).replace(/[^0-9]/g, "");
-}
-
 function getNumberCheckExpiry(isOnWhatsapp) {
   const expiresAt = new Date();
   if (isOnWhatsapp) {
@@ -49,17 +46,16 @@ function getNumberCheckExpiry(isOnWhatsapp) {
 }
 
 async function checkRecipientAvailability({ userId, sock, recipientNumber }) {
-  const clean = cleanRecipientNumber(recipientNumber);
-  const cached = await numberCheckRepository.findValidByUserAndPhone(userId, clean);
+  const cached = await numberCheckRepository.findValidByUserAndPhone(userId, recipientNumber);
   if (cached) {
     return {
       exists: Boolean(cached.isOnWhatsapp),
-      jid: cached.whatsappJid || `${clean}@s.whatsapp.net`,
+      jid: cached.whatsappJid || `${recipientNumber}@s.whatsapp.net`,
       source: "cache"
     };
   }
 
-  const fallbackJid = `${clean}@s.whatsapp.net`;
+  const fallbackJid = `${recipientNumber}@s.whatsapp.net`;
   let lookup;
   try {
     lookup = await sock.onWhatsApp(fallbackJid);
@@ -77,7 +73,7 @@ async function checkRecipientAvailability({ userId, sock, recipientNumber }) {
 
   await numberCheckRepository.upsertCheck({
     userId,
-    phoneNumber: clean,
+    phoneNumber: recipientNumber,
     whatsappJid: jid,
     isOnWhatsapp: exists,
     expiresAt: getNumberCheckExpiry(exists)
@@ -282,6 +278,7 @@ async function simulateTypingAndSend(sock, jid, action, delayMs = 1500) {
 }
 
 async function sendTextMessage({ userId, recipientNumber, messageText, sourceApplication }) {
+  const preparedRecipient = await recipientQuota.prepareRecipient(userId, recipientNumber);
   const { client, sock, sendMessage } = await ensureReadyClient(userId);
 
   const messageLog = await messageRepository.createMessage({
@@ -298,12 +295,12 @@ async function sendTextMessage({ userId, recipientNumber, messageText, sourceApp
     const jid = await ensureRecipientAvailable({
       userId,
       sock,
-      recipientNumber,
+      recipientNumber: preparedRecipient.recipientNumber,
       messageLogId: messageLog.id
     });
 
     const result = await simulateTypingAndSend(sock, jid, async () => {
-      return await sendMessage(jid, { text: messageText }, messageLog.id);
+      return await sendMessage(jid, { text: messageText }, messageLog.id, preparedRecipient);
     }, humanDelay(messageText.length));
 
     await messageRepository.updateMessageStatus(messageLog.id, MESSAGE_STATUS.SENT);
@@ -329,6 +326,7 @@ async function sendTextMessage({ userId, recipientNumber, messageText, sourceApp
 }
 
 async function sendImageMessage({ userId, recipientNumber, imageUrl, caption, sourceApplication }) {
+  const preparedRecipient = await recipientQuota.prepareRecipient(userId, recipientNumber);
   const { client, sock, sendMessage } = await ensureReadyClient(userId);
 
   const messageLog = await messageRepository.createMessage({
@@ -345,7 +343,7 @@ async function sendImageMessage({ userId, recipientNumber, imageUrl, caption, so
     const jid = await ensureRecipientAvailable({
       userId,
       sock,
-      recipientNumber,
+      recipientNumber: preparedRecipient.recipientNumber,
       messageLogId: messageLog.id
     });
 
@@ -353,7 +351,7 @@ async function sendImageMessage({ userId, recipientNumber, imageUrl, caption, so
       return await sendMessage(jid, {
         image: { url: imageUrl },
         caption: caption || ""
-      }, messageLog.id);
+      }, messageLog.id, preparedRecipient);
     }, humanImageDelay());
 
     await messageRepository.updateMessageStatus(messageLog.id, MESSAGE_STATUS.SENT);

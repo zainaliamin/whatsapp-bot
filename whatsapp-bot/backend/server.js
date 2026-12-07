@@ -9,11 +9,13 @@ const { startWorker, stopWorker } = require("./src/services/bulkWorker");
 const { pool } = require("./src/config/database");
 const messageRetryRepository = require("./src/repositories/messageRetryRepository");
 const { readRetryRetentionSeconds } = require("./src/baileys/messageRetryStore");
+const recipientQuota = require("./src/services/recipientQuotaService");
 
 const PORT = Number(process.env.PORT || 4000);
 const server = http.createServer(app);
 let retryCleanupTimer;
 let retryCleanupRunning = false;
+let recipientCleanupRunning = false;
 
 async function cleanupExpiredMessageRetries() {
   if (retryCleanupRunning) return;
@@ -30,15 +32,32 @@ async function cleanupExpiredMessageRetries() {
   }
 }
 
+async function cleanupExpiredRecipients() {
+  if (recipientCleanupRunning) return;
+  recipientCleanupRunning = true;
+  try {
+    await recipientQuota.deleteExpired();
+  } catch (err) {
+    logger.error({ err }, "Cleaning up monthly recipients failed");
+  } finally {
+    recipientCleanupRunning = false;
+  }
+}
+
 initSocketServer(server);
 
 async function startServer() {
   readRetryRetentionSeconds();
   await query("SELECT 1");
   await messageRetryRepository.assertReady();
+  await recipientQuota.assertReady();
   await ensureDefaultAdmin();
   await cleanupExpiredMessageRetries();
-  retryCleanupTimer = setInterval(cleanupExpiredMessageRetries, 5 * 60 * 1000);
+  void cleanupExpiredRecipients();
+  retryCleanupTimer = setInterval(() => {
+    void cleanupExpiredMessageRetries();
+    void cleanupExpiredRecipients();
+  }, 5 * 60 * 1000);
   retryCleanupTimer.unref();
   startWorker();
 

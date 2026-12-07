@@ -298,7 +298,7 @@ console.log(data);`;
             {[
               ["400", "Validation error — missing or invalid fields"],
               ["401", "Missing or invalid API token"],
-              ["403", "Message expiry date reached or rate limit exceeded"],
+              ["403", "Messaging access disabled, expired, or monthly recipient limit reached"],
               ["429", "Too many requests — slow down"],
             ].map(([code, desc]) => (
               <div key={code} className="flex items-start gap-3 text-sm">
@@ -317,7 +317,7 @@ console.log(data);`;
           <li>Client status must be <strong className="text-(--brand)">READY</strong>.</li>
           <li>Recipient number must include country code with digits only.</li>
           <li>Image URLs must be publicly reachable over HTTP/HTTPS.</li>
-          <li>Respect rate limit and account expiry rules.</li>
+          <li>A new number above your monthly allowance returns <code>RECIPIENT_LIMIT_REACHED</code>.</li>
         </ul>
       </section>
 

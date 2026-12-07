@@ -78,6 +78,35 @@ npm run dev
 
 Server runs at `http://localhost:4000` by default.
 
+## Monthly Recipient Limits
+
+Before restarting the backend against an existing database, run the migration in MySQL:
+
+```sql
+SOURCE database/migrations/20261207_add_monthly_recipient_quota.sql;
+```
+
+New databases get the schema from `database/schema.sql`. An account receives 500
+monthly recipient slots when messaging access is first enabled. In **Admin → Users**,
+set a limit from 1 to 2,000. Existing active accounts can be assigned a limit there.
+The app starts counting when the limit is assigned. Lowering a limit below usage
+blocks new recipients for the month and allows follow-ups to existing recipients.
+
+Text, image, and bulk sends share the same allowance. A new recipient above the
+limit gets HTTP 403 with `data.code` set to `RECIPIENT_LIMIT_REACHED`. Bulk rows
+show the same reason and can be explicitly requeued. Quota-blocked bulk rows are
+retained through the first three days of the next month. The dashboard reads the
+current allowance from `GET /api/users/recipient-quota` with the account JWT.
+
+Usage resets at midnight on the first day of the month in `Asia/Karachi`. The
+backend deletes earlier months in bounded batches after rollover. The saved limit
+applies to each new month.
+
+Run the unit tests with `npm test`. Set `RECIPIENT_QUOTA_TEST_MYSQL_URL` to an
+isolated MySQL 8 instance (for example `mysql://root@127.0.0.1:33319`), then run
+`npm run test:integration`. The suite creates and removes two temporary schemas
+and uses a simulated WhatsApp socket for the HTTP and queue checks.
+
 ## WhatsApp Message Recovery
 
 Text and image sends now store their generated WhatsApp payload in MySQL before
@@ -291,7 +320,7 @@ All admin endpoints require JWT with role `admin`.
 
 - `POST /api/admin/users` -> create user
 - `GET /api/admin/users` -> list users
-- `PATCH /api/admin/users/:userId` -> update user/expiry date/role
+- `PATCH /api/admin/users/:userId` -> update user, expiry date, role, or `monthlyRecipientLimit`
 - `DELETE /api/admin/users/:userId` -> delete user
 - `GET /api/admin/reports` -> aggregate reports
 

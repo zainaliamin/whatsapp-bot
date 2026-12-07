@@ -7,7 +7,7 @@ const { setImmediate: nextTurn } = require("node:timers/promises");
 
 const source = fs.readFileSync(path.join(__dirname, "../server.js"), "utf8");
 
-function startWith({ schemaError, retentionError, cleanupBatches = [0] } = {}) {
+function startWith({ schemaError, quotaSchemaError, retentionError, cleanupBatches = [0] } = {}) {
   const events = [];
   const timers = [];
   const noop = () => {};
@@ -28,6 +28,10 @@ function startWith({ schemaError, retentionError, cleanupBatches = [0] } = {}) {
     },
     "./src/baileys/messageRetryStore": {
       readRetryRetentionSeconds: () => { events.push("retention"); if (retentionError) throw retentionError; }
+    },
+    "./src/services/recipientQuotaService": {
+      assertReady: async () => { events.push("quota-schema"); if (quotaSchemaError) throw quotaSchemaError; },
+      deleteExpired: async () => { events.push("quota-cleanup"); }
     }
   };
   const context = {
@@ -50,9 +54,15 @@ function startWith({ schemaError, retentionError, cleanupBatches = [0] } = {}) {
 test("startup checks configuration and schema before workers or HTTP begin", async () => {
   const { events, timers } = startWith({ cleanupBatches: [1000, 1000, 2] });
   await nextTurn();
-  assert.deepEqual(events, ["retention", "db", "schema", "admin", "cleanup", "cleanup", "cleanup", "worker", "listen", "restore"]);
+  assert.deepEqual(events, ["retention", "db", "schema", "quota-schema", "admin", "cleanup", "cleanup", "cleanup", "quota-cleanup", "worker", "listen", "restore"]);
   assert.equal(timers.length, 1);
   assert.equal(timers[0].delay, 5 * 60 * 1000);
+});
+
+test("missing quota schema prevents message workers and HTTP startup", async () => {
+  const { events } = startWith({ quotaSchemaError: new Error("Missing quota columns") });
+  await nextTurn();
+  assert.deepEqual(events, ["retention", "db", "schema", "quota-schema", "exit:1"]);
 });
 
 test("missing schema prevents both message workers and HTTP startup", async () => {

@@ -20,7 +20,7 @@ async function getProfile(userId) {
   };
 }
 
-async function createUserByAdmin({ name, email, password, role = ROLES.USER, messageExpiryDate = null }) {
+async function createUserByAdmin({ name, email, password, role = ROLES.USER, messageExpiryDate = null, monthlyRecipientLimit }) {
   const existing = await userRepository.findByEmail(email);
   if (existing) {
     throw new ApiError(409, "Email is already registered");
@@ -32,7 +32,8 @@ async function createUserByAdmin({ name, email, password, role = ROLES.USER, mes
     email,
     password: hashedPassword,
     role,
-    messageExpiryDate
+    messageExpiryDate,
+    monthlyRecipientLimit
   });
 
   return user;
@@ -99,6 +100,7 @@ async function updateUser(userId, updates, actorUserId = null) {
     email: user.email,
     role: user.role,
     messageExpiryDate: user.message_expiry_date,
+    monthlyRecipientLimit: user.monthly_recipient_limit,
     createdAt: user.created_at
   };
 }

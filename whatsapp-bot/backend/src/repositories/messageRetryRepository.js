@@ -24,8 +24,8 @@ function createMessageRetryRepository(query) {
       }
     },
 
-    async save({ userId, clientId, sessionId, messageId, remoteJid, messageLogId, payload, retentionSeconds }) {
-      await query(
+    async save({ userId, clientId, sessionId, messageId, remoteJid, messageLogId, payload, retentionSeconds }, execute = query) {
+      await execute(
         `INSERT INTO whatsapp_message_retries (
           user_id, client_id, session_id, whatsapp_message_id,
           remote_jid, message_log_id, message_payload, expires_at

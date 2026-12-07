@@ -17,4 +17,26 @@ async function query(sql, params = []) {
   return rows;
 }
 
-module.exports = { pool, query };
+async function withTransaction(work) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const result = await work(async (sql, params = []) => {
+      const [rows] = await connection.execute(sql, params);
+      return rows;
+    });
+    await connection.commit();
+    return result;
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch {
+      connection.destroy();
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+module.exports = { pool, query, withTransaction };

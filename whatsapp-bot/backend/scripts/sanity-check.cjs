@@ -32,6 +32,11 @@ async function main() {
   assert.ok(schema.match(table), "Fresh-install schema is missing the retry table");
   assert.equal(schema.match(table)[0], migration.match(table)?.[0], "Retry migration and fresh schema must match");
 
+  const quotaMigration = fs.readFileSync(path.join(root, "database/migrations/20261207_add_monthly_recipient_quota.sql"), "utf8").replaceAll("\r\n", "\n");
+  const quotaTable = /CREATE TABLE IF NOT EXISTS monthly_recipients \([\s\S]*?\n\) ENGINE=InnoDB;/;
+  assert.ok(schema.match(quotaTable), "Fresh-install schema is missing the recipient quota table");
+  assert.equal(schema.match(quotaTable)[0], quotaMigration.match(quotaTable)?.[0], "Quota migration and fresh schema must match");
+
   for (const file of files) require(file);
   const baileys = await import("@whiskeysockets/baileys");
   for (const name of ["default", "generateWAMessage", "generateMessageIDV2", "getUrlInfo", "jidNormalizedUser"]) {

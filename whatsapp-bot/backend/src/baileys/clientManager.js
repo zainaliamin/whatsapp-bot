@@ -7,6 +7,7 @@ const messageRetryRepository = require("../repositories/messageRetryRepository")
 const { createMessageRetryStore, readRetryRetentionSeconds } = require("./messageRetryStore");
 const { createRetryableSender } = require("./retryableSender");
 const tokenService = require("../services/tokenService");
+const { persistAuthorizedSend } = require("../services/recipientQuotaService");
 const { emitToUser } = require("../sockets/socketServer");
 const { logger } = require("../config/logger");
 const { CLIENT_STATUS } = require("../utils/constants");
@@ -80,9 +81,10 @@ async function getBaileysModule() {
 }
 
 class ClientManager {
-  constructor({ loadBaileys = getBaileysModule, retryRepository = messageRetryRepository } = {}) {
+  constructor({ loadBaileys = getBaileysModule, retryRepository = messageRetryRepository, authorizeSend = persistAuthorizedSend } = {}) {
     this.loadBaileys = loadBaileys;
     this.retryRepository = retryRepository;
+    this.authorizeSend = authorizeSend;
     this.clients = new Map();
     this.pendingInitializations = new Map();
     this.sessionCryptoErrors = new Map();
@@ -163,6 +165,7 @@ class ClientManager {
       clientId,
       identityKey: state.creds.signedIdentityKey.public,
       repository: this.retryRepository,
+      authorizeSend: this.authorizeSend,
       proto: baileys.proto,
       jidNormalizedUser: baileys.jidNormalizedUser,
       resolvePhoneNumber: (jid) => sock.onWhatsApp(jid),

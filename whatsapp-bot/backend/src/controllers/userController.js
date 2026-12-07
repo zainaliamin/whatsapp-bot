@@ -1,5 +1,6 @@
 const userService = require("../services/userService");
 const tokenService = require("../services/tokenService");
+const recipientQuota = require("../services/recipientQuotaService");
 const { asyncHandler } = require("../utils/asyncHandler");
 const { sendSuccess } = require("../utils/response");
 
@@ -11,6 +12,11 @@ const getProfile = asyncHandler(async (req, res) => {
 const getMyApiToken = asyncHandler(async (req, res) => {
   const token = await tokenService.getTokenByUserId(req.user.id);
   return sendSuccess(res, "API token fetched", token);
+});
+
+const getRecipientQuota = asyncHandler(async (req, res) => {
+  const quota = await recipientQuota.getUsage(req.user.id);
+  return sendSuccess(res, "Monthly recipient usage fetched", quota);
 });
 
 const updateProfile = asyncHandler(async (req, res) => {
@@ -36,6 +42,7 @@ const changePassword = asyncHandler(async (req, res) => {
 
 module.exports = {
   getProfile,
+  getRecipientQuota,
   getMyApiToken,
   updateProfile,
   changePassword

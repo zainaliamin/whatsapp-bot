@@ -82,18 +82,19 @@ export default function BulkSendPage() {
       const parsed = rows
         .filter(row => row && row[0] != null && row[0].toString().trim() !== "")
         .map(row => ({
-          phone: row[0]?.toString().replace(/[^0-9]/g, ""),
+          phone: row[0]?.toString().trim(),
           messageText: row[1]?.toString().trim() || "",
           mediaUrl: row[2]?.toString().trim() || "",
           caption: row[3]?.toString().trim() || ""
         }))
-        .filter(r => r.phone.length >= 10);
+        .filter((row) => row.phone.replace(/\D/g, "").length >= 8);
 
-      // Remove duplicate phone numbers (keep first occurrence)
+      // Preserve distinct messages addressed to the same recipient.
       const seen = new Set();
       const unique = parsed.filter(r => {
-        if (seen.has(r.phone)) return false;
-        seen.add(r.phone);
+        const key = JSON.stringify([r.phone, r.messageText, r.mediaUrl, r.caption]);
+        if (seen.has(key)) return false;
+        seen.add(key);
         return true;
       });
 
@@ -145,7 +146,12 @@ export default function BulkSendPage() {
       const data = await res.json();
 
       if (data.success) {
-        setFeedback(`Successfully queued ${messages.length} messages.`);
+        const count = data.data.count;
+        const exceedsBy = data.data.quotaPreview?.exceedsBy || 0;
+        const warning = exceedsBy
+          ? ` ${exceedsBy} new ${exceedsBy === 1 ? "number exceeds" : "numbers exceed"} the remaining quota and may be blocked at send time.`
+          : "";
+        setFeedback(`Queued ${count} ${count === 1 ? "message" : "messages"}.${warning}`);
         setNumbers([]);
         setFile(null);
         if (fileInputRef.current) fileInputRef.current.value = "";
@@ -275,6 +281,11 @@ export default function BulkSendPage() {
       <p className="mt-2 text-sm text-(--muted)">
         Upload an Excel file to send messages automatically in the background. 
       </p>
+      {stats.recipientQuota?.limit != null && (
+        <p className="mt-2 text-sm text-(--muted)">
+          Monthly recipients: {stats.recipientQuota.used.toLocaleString()} of {stats.recipientQuota.limit.toLocaleString()} used · {stats.recipientQuota.remaining.toLocaleString()} new slots left
+        </p>
+      )}
 
       {/* Queue Stats Panel */}
       <div className="mt-8 rounded-2xl border border-(--line) bg-white p-6">

@@ -1,27 +1,35 @@
 const { query } = require("../config/database");
 const { asyncHandler } = require("../utils/asyncHandler");
-const { sendSuccess, sendError } = require("../utils/response");
+const { sendSuccess } = require("../utils/response");
+const { ApiError } = require("../utils/ApiError");
+const { normalizeRecipientNumber } = require("../utils/recipientQuota");
+const recipientQuota = require("../services/recipientQuotaService");
 
 const enqueue = asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const { messages } = req.body; // Array of { recipientNumber, messageText, mediaUrl, caption }
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return sendError(res, "Messages array is required", 400);
+    throw new ApiError(400, "Messages array is required");
   }
 
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (!msg.recipientNumber) {
-      return sendError(res, `Message at index ${i} is missing recipientNumber`, 400);
+  const normalized = messages.map((message, index) => {
+    if (!message?.recipientNumber) {
+      throw new ApiError(400, `Message at index ${index} is missing recipientNumber`);
     }
-    if (!msg.messageText && !msg.mediaUrl) {
-      return sendError(res, `Message at index ${i} must have messageText or mediaUrl`, 400);
+    if (!message.messageText && !message.mediaUrl) {
+      throw new ApiError(400, `Message at index ${index} must have messageText or mediaUrl`);
     }
-  }
+    try {
+      return { ...message, recipientNumber: normalizeRecipientNumber(message.recipientNumber) };
+    } catch (error) {
+      throw new ApiError(400, `Invalid recipient number in message ${index + 1}. Include the country code.`, error.details);
+    }
+  });
+  const quotaPreview = await recipientQuota.previewBulk(userId, normalized.map((message) => message.recipientNumber));
 
   // Insert messages into queue
-  const values = messages.map(msg => [
+  const values = normalized.map(msg => [
     userId,
     msg.recipientNumber,
     msg.messageText || null,
@@ -50,7 +58,7 @@ const enqueue = asyncHandler(async (req, res) => {
     ON DUPLICATE KEY UPDATE status = 'ACTIVE', next_send_time = NOW()
   `, [userId]);
 
-  return sendSuccess(res, "Messages added to queue", { count: messages.length }, 201);
+  return sendSuccess(res, "Messages added to queue", { count: values.length, quotaPreview }, 201);
 });
 
 const getStats = asyncHandler(async (req, res) => {
@@ -96,6 +104,7 @@ const getStats = asyncHandler(async (req, res) => {
     nextSendTime,
     sendIntervalMinMinutes,
     sendIntervalMaxMinutes,
+    recipientQuota: await recipientQuota.getUsage(userId),
     ...stats
   });
 });
@@ -109,7 +118,7 @@ const getMessagesByStatus = asyncHandler(async (req, res) => {
     : 100;
 
   if (!["PENDING", "SENDING", "SENT", "FAILED"].includes(status)) {
-    return sendError(res, "A valid message status is required", 400);
+    throw new ApiError(400, "A valid message status is required");
   }
 
   const messages = await query(`
@@ -118,8 +127,8 @@ const getMessagesByStatus = asyncHandler(async (req, res) => {
     FROM bulk_message_queue
     WHERE user_id = ? AND status = ?
     ORDER BY updated_at DESC, id DESC
-    LIMIT ?
-  `, [userId, status, limit]);
+    LIMIT ${limit}
+  `, [userId, status]);
 
   return sendSuccess(res, "Bulk messages fetched", { status, messages, limit });
 });
@@ -129,7 +138,7 @@ const setStatus = asyncHandler(async (req, res) => {
   const { status } = req.body; // 'ACTIVE' or 'PAUSED'
 
   if (status !== 'ACTIVE' && status !== 'PAUSED') {
-    return sendError(res, "Invalid status", 400);
+    throw new ApiError(400, "Invalid status");
   }
 
   await query(`
@@ -163,10 +172,10 @@ const setSendInterval = asyncHandler(async (req, res) => {
   const intervalMax = Number(req.body?.intervalMax);
 
   if (!Number.isInteger(intervalMin) || intervalMin < 1 || intervalMin > 1440) {
-    return sendError(res, "intervalMin must be a whole number between 1 and 1440 minutes", 400);
+    throw new ApiError(400, "intervalMin must be a whole number between 1 and 1440 minutes");
   }
   if (!Number.isInteger(intervalMax) || intervalMax < intervalMin || intervalMax > 1440) {
-    return sendError(res, "intervalMax must be a whole number between intervalMin and 1440 minutes", 400);
+    throw new ApiError(400, "intervalMax must be a whole number between intervalMin and 1440 minutes");
   }
 
   await query(`

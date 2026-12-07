@@ -7,7 +7,9 @@ const clientRepository = require("../src/repositories/clientRepository");
 const messageRepository = require("../src/repositories/messageRepository");
 const numberCheckRepository = require("../src/repositories/numberCheckRepository");
 const messageService = require("../src/services/messageService");
+const recipientQuota = require("../src/services/recipientQuotaService");
 const { logger } = require("../src/config/logger");
+const { normalizeRecipientNumber, recipientLimitError } = require("../src/utils/recipientQuota");
 
 function setup(t, sendMessage) {
   const statuses = [];
@@ -18,6 +20,9 @@ function setup(t, sendMessage) {
   };
   t.mock.method(global, "setTimeout", (callback) => { queueMicrotask(callback); });
   t.mock.method(logger, "error", () => {});
+  t.mock.method(recipientQuota, "prepareRecipient", async (_userId, recipientNumber) => ({
+    recipientNumber: normalizeRecipientNumber(recipientNumber), knownMonth: null
+  }));
   t.mock.method(clientRepository, "findByUserId", async () => ({ id: 10, status: "READY" }));
   t.mock.method(clientManager, "getClientByUserId", () => ({ sock, sendMessage }));
   t.mock.method(numberCheckRepository, "findValidByUserAndPhone", async () => ({
@@ -37,9 +42,10 @@ test("text and image API paths both use the durable sender with their log ID", a
   const common = { userId: 1, recipientNumber: "923001234567", sourceApplication: "test" };
   const text = await messageService.sendTextMessage({ ...common, messageText: "Receipt" });
   const image = await messageService.sendImageMessage({ ...common, imageUrl: "https://example.invalid/invoice.png", caption: "Invoice" });
+  const preparedRecipient = { recipientNumber: "923001234567", knownMonth: null };
   assert.deepEqual(calls, [
-    ["923001234567@s.whatsapp.net", { text: "Receipt" }, 41],
-    ["923001234567@s.whatsapp.net", { image: { url: "https://example.invalid/invoice.png" }, caption: "Invoice" }, 41]
+    ["923001234567@s.whatsapp.net", { text: "Receipt" }, 41, preparedRecipient],
+    ["923001234567@s.whatsapp.net", { image: { url: "https://example.invalid/invoice.png" }, caption: "Invoice" }, 41, preparedRecipient]
   ]);
   assert.deepEqual(text, { messageId: 41, status: "SENT", whatsappMessageId: "original-whatsapp-id" });
   assert.deepEqual(image, text);
@@ -56,6 +62,28 @@ test("retry storage failure has a specific API error and keeps the message unsen
   }), (err) => err.statusCode === 503 && err.details.code === "WHATSAPP_RETRY_STORAGE_FAILED");
   assert.deepEqual(statuses, [{ id: 41, status: "FAILED" }]);
   assert.equal(presence.at(-1), "paused");
+});
+
+test("a quota rejection preserves the same API error across text and image sends", async (t) => {
+  const error = recipientLimitError({ limit: 1, used: 1, remaining: 0 });
+  const { statuses } = setup(t, async () => { throw error; });
+  const common = { userId: 1, recipientNumber: "+92 300 1234567", sourceApplication: "test" };
+  await assert.rejects(messageService.sendTextMessage({ ...common, messageText: "Receipt" }), error);
+  await assert.rejects(messageService.sendImageMessage({ ...common, imageUrl: "https://example.invalid/a.png" }), error);
+  assert.deepEqual(statuses, [{ id: 41, status: "FAILED" }, { id: 41, status: "FAILED" }]);
+});
+
+test("an exhausted quota stops a new send before accessing WhatsApp or creating a message log", async (t) => {
+  const { statuses, presence } = setup(t, () => assert.fail("Send must stop at the quota precheck"));
+  const error = recipientLimitError({ limit: 1, used: 1, remaining: 0 });
+  t.mock.method(recipientQuota, "prepareRecipient", async () => { throw error; });
+  await assert.rejects(messageService.sendTextMessage({
+    userId: 1, recipientNumber: "923001234567", messageText: "Receipt", sourceApplication: "test"
+  }), error);
+  assert.equal(clientRepository.findByUserId.mock.callCount(), 0);
+  assert.equal(messageRepository.createMessage.mock.callCount(), 0);
+  assert.deepEqual(statuses, []);
+  assert.deepEqual(presence, []);
 });
 
 test("a failed status write does not mask the storage failure for text or image sends", async (t) => {

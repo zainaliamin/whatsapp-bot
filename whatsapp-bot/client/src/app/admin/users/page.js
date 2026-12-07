@@ -59,6 +59,7 @@ export default function AdminUsersPage() {
         list.map((u) => ({
           ...u,
           messageExpiryDate: u.messageExpiryDate || null,
+          savedMonthlyRecipientLimit: u.monthlyRecipientLimit,
         }))
       );
     } catch (err) {
@@ -86,6 +87,15 @@ export default function AdminUsersPage() {
         role: user.role,
         messageExpiryDate: user.messageExpiryDate || null,
       };
+      if (user.monthlyRecipientLimit !== "" && user.monthlyRecipientLimit != null) {
+        const limit = Number(user.monthlyRecipientLimit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 2000) {
+          throw new Error("Enter a whole-number monthly recipient limit from 1 to 2,000.");
+        }
+        if (limit !== user.savedMonthlyRecipientLimit) payload.monthlyRecipientLimit = limit;
+      } else if (user.savedMonthlyRecipientLimit != null) {
+        throw new Error("Enter a monthly recipient limit from 1 to 2,000.");
+      }
 
       const res = await apiFetch(`/api/admin/users/${user.id}`, {
         method: "PATCH",
@@ -200,7 +210,7 @@ export default function AdminUsersPage() {
       <div>
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-(--accent)">Admin</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight">Users</h1>
-        <p className="mt-1 text-sm text-(--muted)">Manage users, roles, passwords, message expiry settings, and account deletion.</p>
+        <p className="mt-1 text-sm text-(--muted)">Manage messaging access, monthly recipient limits, and user accounts.</p>
       </div>
 
       <div className="mt-4 max-w-md">
@@ -230,17 +240,18 @@ export default function AdminUsersPage() {
                 <th className="px-4 py-3 text-left font-semibold">Joined</th>
                 <th className="px-4 py-3 text-left font-semibold">Total Messages</th>
                 <th className="px-4 py-3 text-left font-semibold">Expiry</th>
+                <th className="px-4 py-3 text-left font-semibold">Monthly Recipients</th>
                 <th className="px-4 py-3 text-left font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td className="px-4 py-4 text-(--muted)" colSpan={8}>Loading users...</td>
+                  <td className="px-4 py-4 text-(--muted)" colSpan={9}>Loading users...</td>
                 </tr>
               ) : filteredUsers.length === 0 ? (
                 <tr>
-                  <td className="px-4 py-4 text-(--muted)" colSpan={8}>No users found.</td>
+                  <td className="px-4 py-4 text-(--muted)" colSpan={9}>No users found.</td>
                 </tr>
               ) : (
                 filteredUsers.map((user) => {
@@ -279,6 +290,24 @@ export default function AdminUsersPage() {
                           })}
                           className="rounded-lg border border-(--line) px-2 py-1.5 outline-none focus:border-(--brand)"
                         />
+                      </td>
+                      <td className="px-4 py-3">
+                        <input
+                          aria-label={`Monthly recipient limit for ${user.email}`}
+                          type="number"
+                          min="1"
+                          max="2000"
+                          step="1"
+                          value={user.monthlyRecipientLimit ?? ""}
+                          placeholder="Set limit"
+                          onChange={(e) => updateLocalUser(user.id, { monthlyRecipientLimit: e.target.value })}
+                          className="w-28 rounded-lg border border-(--line) px-2 py-1.5 outline-none focus:border-(--brand)"
+                        />
+                        <p className="mt-1 whitespace-nowrap text-xs text-(--muted)">
+                          {user.savedMonthlyRecipientLimit != null
+                            ? `${Number(user.monthlyRecipientsUsed || 0).toLocaleString()} of ${user.savedMonthlyRecipientLimit.toLocaleString()} used`
+                            : "No limit assigned"}
+                        </p>
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex gap-2">

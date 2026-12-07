@@ -1,5 +1,6 @@
 const { query } = require("../config/database");
 const messageService = require("./messageService");
+const { RECIPIENT_LIMIT_REACHED, getQuotaMonth } = require("../utils/recipientQuota");
 const { logger } = require("../config/logger");
 
 let workerInterval = null;
@@ -21,16 +22,17 @@ function getBulkSendErrorMessage(error) {
   return details.length > 0 ? `${message} (${details.join(". ")})` : message;
 }
 
-async function cleanupExpiredTerminalMessages() {
-  const now = Date.now();
+async function cleanupExpiredTerminalMessages(now = Date.now()) {
   if (now - lastTerminalMessageCleanupAt < CLEANUP_CHECK_INTERVAL_MS) return;
 
   lastTerminalMessageCleanupAt = now;
+  const quotaRetentionMonth = getQuotaMonth(new Date(now - TERMINAL_MESSAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000));
   const result = await query(`
     DELETE FROM bulk_message_queue
     WHERE status IN ('SENT', 'FAILED')
       AND updated_at < DATE_SUB(NOW(), INTERVAL ? DAY)
-  `, [TERMINAL_MESSAGE_RETENTION_DAYS]);
+      AND (INSTR(COALESCE(error_message, ''), ?) = 0 OR updated_at < ?)
+  `, [TERMINAL_MESSAGE_RETENTION_DAYS, RECIPIENT_LIMIT_REACHED, quotaRetentionMonth]);
 
   if (result.affectedRows > 0) {
     logger.info({ deletedCount: result.affectedRows }, "Deleted expired bulk message records");
@@ -137,10 +139,8 @@ const processNextMessageForUser = async (userId, minMins = 1, maxMins = 1) => {
     if (Math.random() < 0.1) {
       delaySeconds += (120 + Math.random() * 180);
     }
-    await query(`UPDATE bulk_queue_status SET next_send_time = DATE_ADD(NOW(), INTERVAL ? SECOND) WHERE user_id = ?`, [Math.round(delaySeconds), userId]);
-
-    // Attempt to send
     try {
+      await query(`UPDATE bulk_queue_status SET next_send_time = DATE_ADD(NOW(), INTERVAL ? SECOND) WHERE user_id = ?`, [Math.round(delaySeconds), userId]);
       if (msg.media_url) {
         await messageService.sendImageMessage({
           userId,
@@ -160,8 +160,12 @@ const processNextMessageForUser = async (userId, minMins = 1, maxMins = 1) => {
 
       await query(`UPDATE bulk_message_queue SET status = 'SENT' WHERE id = ?`, [msg.id]);
     } catch (sendError) {
-      logger.error({ err: sendError, msgId: msg.id }, "Failed to send bulk message");
+      const reachedQuota = sendError?.details?.code === RECIPIENT_LIMIT_REACHED;
+      if (!reachedQuota) logger.error({ err: sendError, msgId: msg.id }, "Failed to send bulk message");
       await query(`UPDATE bulk_message_queue SET status = 'FAILED', error_message = ? WHERE id = ?`, [getBulkSendErrorMessage(sendError), msg.id]);
+      if (reachedQuota) {
+        await query(`UPDATE bulk_queue_status SET next_send_time = NOW() WHERE user_id = ?`, [userId]);
+      }
     }
 
   } catch (error) {

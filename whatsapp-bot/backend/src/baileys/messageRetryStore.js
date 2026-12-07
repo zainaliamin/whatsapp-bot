@@ -21,6 +21,7 @@ function createMessageRetryStore({
   proto,
   jidNormalizedUser,
   resolvePhoneNumber,
+  authorizeSend,
   logger,
   retentionSeconds = DEFAULT_RETENTION_SECONDS
 }) {
@@ -60,32 +61,36 @@ function createMessageRetryStore({
   }
 
   return {
-    async saveMessage(message, messageLogId) {
+    async saveMessage(message, messageLogId, preparedRecipient) {
       const { key, message: content } = message || {};
       if (!key?.id || !key.remoteJid || key.fromMe !== true || !content ||
           !Object.keys(content).length || !messageLogId) {
         throw new Error("Cannot persist an incomplete outgoing WhatsApp message for retry");
       }
       const payload = Buffer.from(proto.Message.encode(content).finish());
-      try {
-        await repository.save({
-          ...scope,
-          messageId: key.id,
-          remoteJid: jidNormalizedUser(key.remoteJid),
-          messageLogId,
-          payload,
-          retentionSeconds
-        });
-      } catch (err) {
-        // Driver errors can contain the full SQL, including the sensitive BLOB.
-        logger.error(
-          { userId, clientId, whatsappMessageId: key.id, errorCode: err.code || err.name },
-          "Persisting WhatsApp retry payload failed"
-        );
-        const failure = new Error("Message was not sent because WhatsApp retry storage is unavailable");
-        failure.code = "WHATSAPP_RETRY_STORAGE_FAILED";
-        throw failure;
-      }
+      const record = {
+        ...scope,
+        messageId: key.id,
+        remoteJid: jidNormalizedUser(key.remoteJid),
+        messageLogId,
+        payload,
+        retentionSeconds
+      };
+      const save = async (execute) => {
+        try {
+          await repository.save(record, execute);
+        } catch (err) {
+          // Driver errors can include the serialized message payload.
+          logger.error(
+            { userId, clientId, whatsappMessageId: key.id, errorCode: err.code || err.name },
+            "Persisting WhatsApp retry payload failed"
+          );
+          const failure = new Error("Message was not sent because WhatsApp retry storage is unavailable");
+          failure.code = "WHATSAPP_RETRY_STORAGE_FAILED";
+          throw failure;
+        }
+      };
+      return authorizeSend ? authorizeSend({ ...preparedRecipient, userId, save }) : save();
     },
 
     async getMessage(key) {

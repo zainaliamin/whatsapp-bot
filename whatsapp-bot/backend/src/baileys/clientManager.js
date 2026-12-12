@@ -168,7 +168,7 @@ class ClientManager {
       authorizeSend: this.authorizeSend,
       proto: baileys.proto,
       jidNormalizedUser: baileys.jidNormalizedUser,
-      resolvePhoneNumber: (jid) => sock.onWhatsApp(jid),
+      resolveLidForPhoneNumber: (jid) => sock.signalRepository.lidMapping.getLIDForPN(jid),
       logger: baileysLogger,
       retentionSeconds
     });

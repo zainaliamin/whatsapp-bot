@@ -70,10 +70,18 @@ function textMessage() {
   };
 }
 
+function assertSamePayload(recovered, original) {
+  assert.ok(recovered, "The message must be available for retry");
+  assert.deepEqual(
+    Buffer.from(baileys.proto.Message.encode(recovered).finish()),
+    Buffer.from(baileys.proto.Message.encode(original).finish())
+  );
+}
+
 function makeSocket(overrides = {}) {
   return {
     user: { id: "923009999999:3@s.whatsapp.net" },
-    processingMutex: { mutex: async (action) => action() },
+    messageMutex: { mutex: async (_jid, action) => action() },
     upsertMessage: async () => {},
     relayMessage: async () => {},
     ...overrides
@@ -91,7 +99,7 @@ test("text is retrievable during the very first relay, with the original ID", as
       const recovered = await store.getMessage({
         id: options.messageId, remoteJid: "923001234567:4@s.whatsapp.net", fromMe: true
       });
-      assert.deepEqual(recovered, content);
+      assertSamePayload(recovered, content);
       events.push(options.messageId);
     },
     async upsertMessage(message, type) {
@@ -151,13 +159,13 @@ test("images retain original encrypted media metadata after a fresh store instan
   const send = createRetryableSender({ sock, store, baileys, logger: makeLogger() });
   const sent = await send(pn, {
     image: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a26sAAAAASUVORK5CYII=", "base64"),
-    caption: "Invoice",
-    jpegThumbnail: Buffer.from([1, 2, 3])
+    caption: "Invoice"
   }, 42);
   const freshStore = makeStore(repository);
   const recovered = await freshStore.getMessage(sent.key);
-  assert.deepEqual(recovered, sent.message);
+  assertSamePayload(recovered, sent.message);
   assert.equal(recovered.imageMessage.caption, "Invoice");
+  assert.ok(recovered.imageMessage.jpegThumbnail?.length);
   assert.equal(recovered.imageMessage.mediaKey.length, 32);
   assert.equal(recovered.imageMessage.fileSha256.length, 32);
   assert.equal(recovered.imageMessage.fileEncSha256.length, 32);
@@ -220,14 +228,14 @@ test("phone-number/LID aliases require a verified matching pair", async () => {
   await makeStore(repository).saveMessage(message, 41);
   const request = { ...message.key, remoteJid: "987654321:4@lid" };
   const store = makeStore(repository, {
-    resolvePhoneNumber: async (jid) => {
+    resolveLidForPhoneNumber: async (jid) => {
       assert.equal(jid, pn);
-      return [{ jid: pn, exists: true, lid }];
+      return lid;
     }
   });
   assert.ok(await store.getMessage(request));
-  for (const matches of [[], [{ jid: pn, exists: true, lid: "999@lid" }], [{ jid: pn, exists: false, lid }]]) {
-    const rejected = makeStore(repository, { resolvePhoneNumber: async () => matches });
+  for (const mappedLid of [undefined, "999@lid"]) {
+    const rejected = makeStore(repository, { resolveLidForPhoneNumber: async () => mappedLid });
     assert.equal(await rejected.getMessage(request), undefined);
   }
 });
@@ -254,7 +262,7 @@ test("database and alias-resolution failures do not throw out of the retry callb
   const repository = makeRepository();
   const message = textMessage();
   await makeStore(repository).saveMessage(message, 41);
-  const store = makeStore(repository, { resolvePhoneNumber: async () => { throw new Error("Offline"); } });
+  const store = makeStore(repository, { resolveLidForPhoneNumber: async () => { throw new Error("Offline"); } });
   assert.equal(await store.getMessage({ ...message.key, remoteJid: lid }), undefined);
   repository.find = async () => { throw new Error("DB offline"); };
   assert.equal(await store.getMessage(message.key), undefined);
@@ -275,9 +283,9 @@ test("socket construction wires persistent retry lookup across reconnects", asyn
       configurations.push(config);
       const sock = makeSocket({
         ev: { on: () => {} },
-        onWhatsApp: async () => [{ jid: pn, exists: true, lid }],
+        signalRepository: { lidMapping: { getLIDForPN: async (jid) => jid === pn ? lid : null } },
         async relayMessage(jid, content, options) {
-          assert.deepEqual(await config.getMessage({ id: options.messageId, remoteJid: jid, fromMe: true }), content);
+          assertSamePayload(await config.getMessage({ id: options.messageId, remoteJid: jid, fromMe: true }), content);
         }
       });
       sockets.push(sock);
@@ -301,7 +309,8 @@ test("socket construction wires persistent retry lookup across reconnects", asyn
   });
   await manager._initClient(1, 10, process.cwd());
   assert.notEqual(sockets[0], sockets[1]);
-  assert.deepEqual(await configurations[1].getMessage(sent.key), sent.message);
+  assertSamePayload(await configurations[1].getMessage(sent.key), sent.message);
+  assertSamePayload(await configurations[1].getMessage({ ...sent.key, remoteJid: lid }), sent.message);
   assert.equal(configurations[1].markOnlineOnConnect, false);
   await nextTurn();
 });

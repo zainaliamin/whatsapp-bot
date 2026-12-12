@@ -47,7 +47,7 @@ async function main() {
   const installed = JSON.parse(fs.readFileSync(
     path.join(path.dirname(require.resolve("@whiskeysockets/baileys")), "../package.json"), "utf8"
   ));
-  assert.equal(installed.version, manifest.dependencies["@whiskeysockets/baileys"]);
+  assert.equal(`npm:${installed.name}@${installed.version}`, manifest.dependencies["@whiskeysockets/baileys"]);
 
   console.log(`Sanity passed: ${files.length} backend modules loaded; JavaScript/JSON syntax, pinned Baileys APIs, lockfile, and schema consistency checked.`);
   console.log("No database connection, WhatsApp socket, or background worker was started.");

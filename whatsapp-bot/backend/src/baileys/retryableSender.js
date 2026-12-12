@@ -25,9 +25,12 @@ function createRetryableSender({ sock, store, baileys, logger }) {
 
     // Preserve Baileys' own-message processing without delaying persistence.
     if (DEFAULT_CONNECTION_CONFIG.emitOwnEvents) {
-      process.nextTick(() => {
-        sock.processingMutex.mutex(() => sock.upsertMessage(message, "append"))
-          .catch((err) => logger.error({ err }, "Processing outgoing WhatsApp message failed"));
+      process.nextTick(async () => {
+        try {
+          await sock.messageMutex.mutex(jid, () => sock.upsertMessage(message, "append"));
+        } catch (err) {
+          logger.error({ err }, "Processing outgoing WhatsApp message failed");
+        }
       });
     }
     return message;

@@ -20,7 +20,7 @@ function createMessageRetryStore({
   repository,
   proto,
   jidNormalizedUser,
-  resolvePhoneNumber,
+  resolveLidForPhoneNumber,
   authorizeSend,
   logger,
   retentionSeconds = DEFAULT_RETENTION_SECONDS
@@ -50,14 +50,11 @@ function createMessageRetryStore({
     // instead of assuming equal numeric parts identify the same person.
     const pn = [stored, requested].find((jid) => jid.endsWith("@s.whatsapp.net"));
     const lid = [stored, requested].find((jid) => jid.endsWith("@lid"));
-    if (!pn || !lid || !resolvePhoneNumber) {
+    if (!pn || !lid || !resolveLidForPhoneNumber) {
       return false;
     }
-    const matches = await resolvePhoneNumber(pn);
-    return Boolean(matches?.some((match) => (
-      match.exists && match.jid && match.lid &&
-      jidNormalizedUser(match.jid) === pn && jidNormalizedUser(match.lid) === lid
-    )));
+    const resolvedLid = await resolveLidForPhoneNumber(pn);
+    return Boolean(resolvedLid && jidNormalizedUser(resolvedLid) === lid);
   }
 
   return {

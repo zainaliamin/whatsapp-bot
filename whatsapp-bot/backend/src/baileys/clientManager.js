@@ -245,7 +245,7 @@ class ClientManager {
             const willRetry = failureCount < MAX_AUTO_RECONNECT_FAILURES;
             const message = willRetry
               ? (isLoggedOut ? "Logged out from WhatsApp. Reconnecting for new QR..." : "Connection closed")
-              : "WhatsApp reconnect stopped after repeated failures. Please reconnect manually.";
+              : "WhatsApp reconnect failed. Please click Delete Client & Scan QR.";
 
             // Keep DB status enum-compatible; runtime event can still signal LOGOUT.
             await clientRepository.updateStatusByUserId(userId, CLIENT_STATUS.DISCONNECTED);

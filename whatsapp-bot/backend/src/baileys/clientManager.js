@@ -132,17 +132,19 @@ class ClientManager {
       }
     }
 
-    const initPromise = this._initClient(userId, clientId, directory, { allowPairing, force });
+    const initPromise = this._initClient(userId, clientId, directory, { allowPairing });
     this.pendingInitializations.set(userKey, initPromise);
 
     try {
       return await initPromise;
     } finally {
-      this.pendingInitializations.delete(userKey);
+      if (this.pendingInitializations.get(userKey) === initPromise) {
+        this.pendingInitializations.delete(userKey);
+      }
     }
   }
 
-  async _initClient(userId, clientId, directory, options = {}) {
+  async _initClient(userId, clientId, directory, { allowPairing = true } = {}) {
     const baileys = await this.loadBaileys();
     const {
 
@@ -288,11 +290,20 @@ class ClientManager {
             const reconnectTimer = setTimeout(() => {
               this.autoReconnectTimers.delete(userKey);
               this.initClient(userId, clientId, directory, {
-                allowPairing: isLoggedOut,
+                allowPairing: isLoggedOut || (allowPairing && !state.creds.me?.id),
                 force: true
               }).catch((err) => {
-                logger.error({ err, userId }, "Client reconnect failed");
-                emitToUser(userId, "client:error", { message: "Reconnect failed" });
+                logger.error({ err, userId, clientId }, "Client reconnect failed");
+                if (this.clients.has(userKey) || this.pendingInitializations.has(userKey)) {
+                  return;
+                }
+                emitToUser(userId, "client:disconnected", {
+                  status: isLoggedOut ? CLIENT_STATUS.LOGOUT : CLIENT_STATUS.DISCONNECTED,
+                  message: "Reconnect failed. Try Reconnect Client.",
+                  failureCount,
+                  maxFailures: MAX_AUTO_RECONNECT_FAILURES,
+                  willRetry: false
+                });
               });
             }, isLoggedOut ? 1200 : 3000);
             this.autoReconnectTimers.set(userKey, reconnectTimer);

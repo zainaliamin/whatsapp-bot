@@ -35,6 +35,10 @@ async function updateStatusByUserId(userId, status) {
   return findByUserId(userId);
 }
 
+async function updateStatusById(id, status) {
+  await query("UPDATE clients SET status = ? WHERE id = ?", [status, id]);
+}
+
 async function deleteByUserId(userId) {
   const result = await query("DELETE FROM clients WHERE user_id = ?", [userId]);
   return result.affectedRows > 0;
@@ -63,6 +67,7 @@ module.exports = {
   findByUserId,
   findById,
   updateStatusByUserId,
+  updateStatusById,
   deleteByUserId,
   countActiveClients,
   listRecoverableClients

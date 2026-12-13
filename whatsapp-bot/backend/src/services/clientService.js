@@ -1,3 +1,4 @@
+const { randomUUID } = require("node:crypto");
 const path = require("path");
 const clientRepository = require("../repositories/clientRepository");
 const tokenService = require("./tokenService");
@@ -6,13 +7,14 @@ const { ApiError } = require("../utils/ApiError");
 const { CLIENT_STATUS } = require("../utils/constants");
 
 async function createClient(userId) {
-  const sessionPath = path.join(process.cwd(), "sessions", `user-${userId}`);
+  const sessionRoot = clientManager.getSessionPath(userId);
   const existing = await clientRepository.findByUserId(userId);
   if (existing) {
     if (![CLIENT_STATUS.CREATED, CLIENT_STATUS.QR_READY, CLIENT_STATUS.DISCONNECTED, CLIENT_STATUS.LOGOUT].includes(existing.status)) {
       throw new ApiError(409, "User already has an active WhatsApp client.");
     }
 
+    const sessionPath = existing.sessionPath || sessionRoot;
     clientManager.resetSessionFiles(userId, sessionPath);
     await clientRepository.updateStatusByUserId(userId, CLIENT_STATUS.CREATED);
     await clientManager.initClient(userId, existing.id, sessionPath, {
@@ -28,6 +30,7 @@ async function createClient(userId) {
     };
   }
 
+  const sessionPath = path.join(sessionRoot, randomUUID());
   const created = await clientRepository.createClient({
     userId,
     status: CLIENT_STATUS.CREATED,
@@ -50,6 +53,11 @@ async function getClientStatus(userId) {
   const client = await clientRepository.findByUserId(userId);
   if (!client) {
     throw new ApiError(404, "Client not found");
+  }
+
+  const managed = clientManager.getClientByUserId(userId);
+  if (client.status === CLIENT_STATUS.QR_READY && managed?.clientId === client.id && managed.qr) {
+    return { ...client, qr: managed.qr };
   }
 
   return client;

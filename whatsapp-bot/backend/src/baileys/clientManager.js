@@ -121,30 +121,33 @@ class ClientManager {
     }
 
     if (!force) {
-      const existing = this.clients.get(userKey);
-      if (existing?.sock) {
+      const existing = this.getClientByUserId(userId);
+      if (existing?.sock && existing.clientId === clientId) {
         return { userId, clientId, sessionPath: existing.sessionPath };
       }
 
       const pending = this.pendingInitializations.get(userKey);
-      if (pending) {
-        return pending;
+      if (pending?.clientId === clientId) {
+        return pending.promise;
       }
     }
 
-    const initPromise = this._initClient(userId, clientId, directory, { allowPairing });
-    this.pendingInitializations.set(userKey, initPromise);
+    const initPromise = this._initClient(userId, clientId, directory, {
+      allowPairing,
+      isPending: () => this.pendingInitializations.get(userKey)?.promise === initPromise
+    });
+    this.pendingInitializations.set(userKey, { clientId, promise: initPromise });
 
     try {
       return await initPromise;
     } finally {
-      if (this.pendingInitializations.get(userKey) === initPromise) {
+      if (this.pendingInitializations.get(userKey)?.promise === initPromise) {
         this.pendingInitializations.delete(userKey);
       }
     }
   }
 
-  async _initClient(userId, clientId, directory, { allowPairing = true } = {}) {
+  async _initClient(userId, clientId, directory, { allowPairing = true, isPending = () => true } = {}) {
     const baileys = await this.loadBaileys();
     const {
 
@@ -154,12 +157,19 @@ class ClientManager {
       fetchLatestBaileysVersion
     } = baileys;
 
+    const { version } = await fetchLatestBaileysVersion();
+    if (!isPending()) {
+      throw new Error("WhatsApp client initialization was cancelled");
+    }
+
     if (!fs.existsSync(directory)) {
       fs.mkdirSync(directory, { recursive: true });
     }
 
     const { state, saveCreds } = await useMultiFileAuthState(directory);
-    const { version } = await fetchLatestBaileysVersion();
+    if (!isPending()) {
+      throw new Error("WhatsApp client initialization was cancelled");
+    }
     const baileysLogger = this.createBaileysLogger(userId, clientId);
     const retentionSeconds = readRetryRetentionSeconds();
     const retryStore = createMessageRetryStore({
@@ -186,9 +196,17 @@ class ClientManager {
 
     const userKey = String(userId);
     const sendMessage = createRetryableSender({ sock, store: retryStore, baileys, logger: baileysLogger });
-    this.clients.set(userKey, { sock, clientId, sessionPath: directory, sendMessage });
+    const managed = {
+      sock, clientId, sessionPath: directory, sendMessage,
+      qr: null, ready: false, closing: false, tokenPromise: null
+    };
+    this.clients.set(userKey, managed);
+    const isCurrent = () => this.clients.get(userKey) === managed;
 
     sock.ev.on("creds.update", () => {
+      if (!isCurrent() || managed.closing) {
+        return;
+      }
       fireAndForget(
         () => saveCreds(),
         (err) => logger.error({ err, userId, clientId }, "Saving Baileys credentials failed")
@@ -198,11 +216,21 @@ class ClientManager {
     sock.ev.on("connection.update", (update) => {
       fireAndForget(
         async () => {
+          if (!isCurrent() || managed.closing) {
+            return;
+          }
           const { connection, lastDisconnect, qr } = update;
 
-          if (qr) {
+          if (qr && !managed.ready) {
             const qrData = await QRCode.toDataURL(qr);
-            await clientRepository.updateStatusByUserId(userId, CLIENT_STATUS.QR_READY);
+            if (!isCurrent() || managed.closing || managed.ready) {
+              return;
+            }
+            managed.qr = qrData;
+            await clientRepository.updateStatusById(clientId, CLIENT_STATUS.QR_READY);
+            if (!isCurrent() || managed.closing || managed.qr !== qrData) {
+              return;
+            }
             emitToUser(userId, "client:qr", {
               status: CLIENT_STATUS.QR_READY,
               qr: qrData
@@ -217,8 +245,17 @@ class ClientManager {
           }
 
           if (connection === "open") {
-            await clientRepository.updateStatusByUserId(userId, CLIENT_STATUS.READY);
-            const apiToken = await tokenService.getOrCreateUserToken(userId);
+            managed.ready = true;
+            managed.qr = null;
+            await clientRepository.updateStatusById(clientId, CLIENT_STATUS.READY);
+            if (!isCurrent() || managed.closing) {
+              return;
+            }
+            managed.tokenPromise = tokenService.getOrCreateUserToken(userId);
+            const apiToken = await managed.tokenPromise;
+            if (!isCurrent() || managed.closing) {
+              return;
+            }
             this.clearAutoReconnectState(userKey);
 
             logger.info({ userId, clientId }, "WhatsApp client ready");
@@ -232,14 +269,8 @@ class ClientManager {
           if (connection === "close") {
             const reasonCode = lastDisconnect?.error?.output?.statusCode;
             const isLoggedOut = reasonCode === DisconnectReason.loggedOut;
-            const current = this.clients.get(userKey);
-            const isCurrentSocket = current?.sock === sock;
-
-            if (!isCurrentSocket) {
-              return;
-            }
-
-            this.clients.delete(userKey);
+            managed.closing = true;
+            managed.qr = null;
 
             const failureCount = this.recordAutoReconnectFailure(userKey);
             const willRetry = failureCount < MAX_AUTO_RECONNECT_FAILURES;
@@ -248,7 +279,12 @@ class ClientManager {
               : "WhatsApp reconnect failed. Please click Delete Client & Scan QR.";
 
             // Keep DB status enum-compatible; runtime event can still signal LOGOUT.
-            await clientRepository.updateStatusByUserId(userId, CLIENT_STATUS.DISCONNECTED);
+            await clientRepository.updateStatusById(clientId, CLIENT_STATUS.DISCONNECTED);
+            await managed.tokenPromise?.catch(() => {});
+            if (!isCurrent()) {
+              return;
+            }
+            this.clients.delete(userKey);
             emitToUser(userId, "client:disconnected", {
               status: isLoggedOut ? CLIENT_STATUS.LOGOUT : CLIENT_STATUS.DISCONNECTED,
               message,
@@ -310,8 +346,10 @@ class ClientManager {
           }
         },
         (err) => {
-          logger.error({ err, userId, clientId, update }, "WhatsApp connection update handling failed");
-          emitToUser(userId, "client:error", { message: "Client event handling failed" });
+          logger.error({ err, userId, clientId }, "WhatsApp connection update handling failed");
+          if (isCurrent()) {
+            emitToUser(userId, "client:error", { message: "Client event handling failed" });
+          }
         }
       );
     });
@@ -319,7 +357,8 @@ class ClientManager {
   }
 
   getClientByUserId(userId) {
-    return this.clients.get(String(userId));
+    const managed = this.clients.get(String(userId));
+    return managed?.closing ? undefined : managed;
   }
 
   recordAutoReconnectFailure(userKey) {
@@ -393,6 +432,7 @@ class ClientManager {
     const userKey = String(userId);
     const existing = this.clients.get(userKey);
     this.clients.delete(userKey);
+    this.pendingInitializations.delete(userKey);
     this.clearAutoReconnectState(userKey);
 
     if (existing?.sock) {
@@ -422,6 +462,7 @@ class ClientManager {
     const userKey = String(userId);
     const existing = this.clients.get(userKey);
     this.clients.delete(userKey);
+    this.pendingInitializations.delete(userKey);
     this.clearAutoReconnectState(userKey);
 
     if (!existing) {
@@ -429,12 +470,14 @@ class ClientManager {
     }
 
     await existing.sock.logout();
+    await existing.tokenPromise?.catch(() => {});
   }
 
   async removeClient(userId) {
     const userKey = String(userId);
     const existing = this.clients.get(userKey);
     this.clients.delete(userKey);
+    this.pendingInitializations.delete(userKey);
     this.clearAutoReconnectState(userKey);
 
     if (existing) {
@@ -443,6 +486,12 @@ class ClientManager {
       } catch (_err) {
         // Ignore logout errors while deleting client.
       }
+      try {
+        await existing.sock.end?.();
+      } catch (err) {
+        logger.warn({ err, userId }, "Failed to close WhatsApp socket while deleting client");
+      }
+      await existing.tokenPromise?.catch(() => {});
     }
 
     const dir = this.getSessionPath(userId);

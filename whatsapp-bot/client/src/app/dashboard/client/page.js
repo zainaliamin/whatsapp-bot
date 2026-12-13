@@ -50,26 +50,41 @@ export default function ClientPage() {
   const [loading,     setLoading]     = useState(true);
   const [actionMsg,   setActionMsg]   = useState({ text: "", ok: false });
   const [copyState,   setCopyState]   = useState("idle"); // idle | success | error
-  const socketRef = useRef(null);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const statusRequest = useRef(0);
+  const statusVersion = useRef(0);
+  const tokenRequest = useRef(0);
 
   // ── REST helpers ────────────────────────────────────────────────────────────
   const fetchApiToken = useCallback(() => {
+    const request = ++tokenRequest.current;
     apiFetch("/api/users/api-token")
       .then((r) => r.json())
-      .then((d) => { if (d.success) setApiToken(d.data?.token ?? null); })
+      .then((d) => {
+        if (d.success && request === tokenRequest.current) setApiToken(d.data?.token ?? null);
+      })
       .catch(() => {});
   }, []);
 
-  const fetchStatus = useCallback(async () => {
-    setLoading(true);
+  const fetchStatus = useCallback(async (showLoading = true) => {
+    const request = ++statusRequest.current;
+    const version = statusVersion.current;
+    if (showLoading) setLoading(true);
     try {
       const r = await apiFetch("/api/client/status");
       const d = await r.json();
+      if (request !== statusRequest.current || (!r.ok && r.status !== 404)) return;
       const data = r.ok && d.success ? d.data : null;
       setClientData(data);
-      if (data) setLiveStatus(data.status);
-    } catch { /* ignore */ }
-    setLoading(false);
+      if (version === statusVersion.current) {
+        setLiveStatus(data?.status ?? null);
+        if (data?.status !== STATUS.QR_READY) setQrDataUrl(null);
+        else if (data.qr) setQrDataUrl(data.qr);
+      }
+    } catch { /* Keep the last known status if the API is unavailable. */ }
+    finally {
+      if (request === statusRequest.current) setLoading(false);
+    }
   }, []);
 
   // ── Socket connection ────────────────────────────────────────────────────────
@@ -77,25 +92,33 @@ export default function ClientPage() {
     const token = localStorage.getItem("whatsapp_token");
     if (!token) return;
 
-    const socket = io(BACKEND, {
+    const socket = io(new URL(BACKEND, window.location.origin).origin, {
       auth: { token },
       transports: ["websocket"],
       reconnectionAttempts: 5,
     });
-    socketRef.current = socket;
+    socket.on("connect", () => {
+      setSocketConnected(true);
+      fetchStatus(false);
+    });
+    socket.on("disconnect", () => setSocketConnected(false));
 
     socket.on("client:qr", ({ qr, status }) => {
+      statusVersion.current++;
       setQrDataUrl(qr);
       setLiveStatus(status ?? STATUS.QR_READY);
+      setWillRetry(false);
     });
 
     socket.on("client:connected", ({ status, message }) => {
+      statusVersion.current++;
       setLiveStatus(status ?? STATUS.CONNECTED);
       setWillRetry(false);
       if (message) setActionMsg({ text: message, ok: true });
     });
 
     socket.on("client:ready", ({ status, apiToken: tok }) => {
+      statusVersion.current++;
       setLiveStatus(status ?? STATUS.READY);
       setWillRetry(false);
       setQrDataUrl(null);           // QR no longer needed
@@ -106,6 +129,7 @@ export default function ClientPage() {
     });
 
     socket.on("client:disconnected", ({ status, message, willRetry: retry }) => {
+      statusVersion.current++;
       setLiveStatus(status ?? STATUS.DISCONNECTED);
       setWillRetry(Boolean(retry));
       setQrDataUrl(null);
@@ -117,8 +141,8 @@ export default function ClientPage() {
     });
 
     return () => {
+      socket.off("disconnect");
       socket.disconnect();
-      socketRef.current = null;
     };
   }, [fetchApiToken, fetchStatus]);
 
@@ -131,15 +155,30 @@ export default function ClientPage() {
   // ── Actions ──────────────────────────────────────────────────────────────────
   async function clientAction(path, method, successMsg) {
     setActionMsg({ text: "", ok: false });
-    setWillRetry(false);          // user-initiated action overrides auto-reconnect state
-    const r = await apiFetch(path, { method });
-    const d = await r.json();
-    if (r.ok && d.success) {
+    setWillRetry(false);
+    setLoading(true);
+    if (path === "/api/client/create") setQrDataUrl(null);
+    try {
+      const r = await apiFetch(path, { method });
+      const d = await r.json();
+      if (!r.ok || !d.success) {
+        setActionMsg({ text: d.message || "Action failed", ok: false });
+        setLoading(false);
+        return;
+      }
+      if (path === "/api/client/delete" || path === "/api/client/logout") {
+        tokenRequest.current++;
+        statusVersion.current++;
+        setApiToken(null);
+        setQrDataUrl(null);
+        setLiveStatus(path === "/api/client/logout" ? STATUS.DISCONNECTED : null);
+        if (path === "/api/client/delete") setClientData(null);
+      }
       setActionMsg({ text: successMsg, ok: true });
       await fetchStatus();
-      if (method === "POST") fetchApiToken();
-    } else {
-      setActionMsg({ text: d.message || "Action failed", ok: false });
+    } catch {
+      setActionMsg({ text: "Could not complete the client action. Try again.", ok: false });
+      setLoading(false);
     }
   }
 
@@ -162,6 +201,17 @@ export default function ClientPage() {
   const isReady      = currentStatus === STATUS.READY;
   const isAutoReconnecting = willRetry && [STATUS.DISCONNECTED, STATUS.LOGOUT, STATUS.CONNECTED].includes(currentStatus);
   const canReconnect = hasClient && !willRetry && [STATUS.DISCONNECTED, STATUS.LOGOUT].includes(currentStatus);
+  const waitingForPairing = hasClient && [STATUS.CREATED, STATUS.CONNECTED, STATUS.QR_READY].includes(currentStatus);
+
+  useEffect(() => {
+    if (socketConnected || !waitingForPairing) return;
+    const timer = setInterval(() => fetchStatus(false), 3000);
+    return () => clearInterval(timer);
+  }, [fetchStatus, socketConnected, waitingForPairing]);
+
+  useEffect(() => {
+    if (isReady && !apiToken) fetchApiToken();
+  }, [apiToken, fetchApiToken, isReady]);
 
   // ── Render ───────────────────────────────────────────────────────────────────
   return (

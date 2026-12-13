@@ -8,6 +8,7 @@ const createClient = asyncHandler(async (req, res) => {
 });
 
 const getStatus = asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
   const data = await clientService.getClientStatus(req.user.id);
   return sendSuccess(res, "Client status fetched", data);
 });

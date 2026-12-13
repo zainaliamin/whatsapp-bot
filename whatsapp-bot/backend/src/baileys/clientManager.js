@@ -382,6 +382,7 @@ class ClientManager {
 
   createBaileysLogger(userId, clientId, baseLogger = logger.child({ class: "baileys", userId, clientId })) {
     const wrap = (targetLogger) => ({
+      get level() { return targetLogger.level; },
       trace: (...args) => targetLogger.trace(...args),
       debug: (...args) => targetLogger.debug(...args),
       info: (...args) => targetLogger.info(...args),

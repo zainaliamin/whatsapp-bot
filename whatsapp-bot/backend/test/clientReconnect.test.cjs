@@ -16,6 +16,18 @@ const tokenService = require("../src/services/tokenService");
 const { signAccessToken } = require("../src/utils/token");
 const { app } = require("../src/app");
 
+test("Baileys can decode a handshake frame with the app's child logger", async (t) => {
+  const { NoiseSession, setLogger } = await import("baileys-core");
+  const { NOISE_WA_HEADER } = await import("@whiskeysockets/baileys");
+  const wrappedLogger = new ClientManager().createBaileysLogger(1, 2).child({ class: "ns" });
+  t.after(() => setLogger(logger));
+  setLogger(wrappedLogger);
+
+  const session = new NoiseSession(Buffer.alloc(32), NOISE_WA_HEADER);
+  session.feedFrames(Buffer.from([0, 0, 1, 42]));
+  assert.deepEqual(Buffer.from(session.nextFrameRaw()), Buffer.from([42]));
+});
+
 test("a timeout before pairing keeps QR retries available and reports a failed retry", async (t) => {
   const baileys = await import("@whiskeysockets/baileys");
   const io = socketServer.initSocketServer(createServer());
